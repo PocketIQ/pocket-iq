@@ -2,7 +2,8 @@
 // the rules, physics and photo reading run on the phone (engine/, backend/local.py).
 import { call, readPhoto } from './engine/engine'
 import { loadRecord, newRecord, saveRecord, type GameRecord } from './gameStore'
-import type { Game, GameAnalyzeResponse, GutterEntry, IntendedShot, LayoutBall, ShotPhysics } from './types'
+import type { Corners, PhotoGeometry } from './geometry'
+import type { Ball, Game, GameAnalyzeResponse, GutterEntry, IntendedShot, LayoutBall, ShotPhysics } from './types'
 
 function record(id: string): GameRecord {
   const r = loadRecord(id)
@@ -83,3 +84,10 @@ export const planShot = (
   group: 'solid' | 'stripe' | null,
   shot: { target_id: number; pocket: string; kind: 'direct' | 'bank'; cut_angle?: number },
 ) => call<PlanResponse>('plan', { balls, group, ...shot })
+
+/**
+ * The player moved the table's edges on the photo, from `before` to `after`. Each ball keeps
+ * its spot in the photo, so its spot on the table moves. Needs no game.
+ */
+export const moveEdges = (balls: Ball[], geometry: PhotoGeometry, before: Corners, after: Corners) =>
+  call<Ball[]>('edges', { balls, size: geometry.size, before, after })

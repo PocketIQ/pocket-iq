@@ -51,6 +51,13 @@ YOLO_TILE_OVERLAP = 0.25   # the left and right halves overlap by this share of 
 YOLO_SAME_BALL = 0.9       # two boxes from one run closer than this x radius are one ball
 YOLO_SAME_BALL_PASSES = 1.3  # same, between the full view and a half (their boxes differ more)
 TABLE_CROP_MARGIN = 30     # table units of rail/floor kept around the playing area in crops
+# Parallax: the felt outline and the balls' centers sit at different heights, so they need
+# different photo -> table maps (see ball_plane). Regulation numbers, in mm above the bed.
+OUTLINE_HEIGHT_MM = 36.3   # the outline (cushion top, where it meets the rail): about the
+                           # cushion nose height, 63.5% of a ball's 57.15 mm
+BALL_CENTER_MM = 28.575    # a ball's center: its radius
+MM_PER_UNIT = 2.54         # 9ft table, as physics.py assumes (100in = 1000 units)
+FOCAL_GUESS = 0.75         # focal length / photo's long side, when the photo can't tell
 # --------------------------------------------------------------------------
 
 
@@ -77,8 +84,8 @@ def warp_to_table(img: np.ndarray, H: np.ndarray) -> np.ndarray:
 # long sharp line even from a low angle. The cushions are covered in the same cloth, so the felt-colored region ends where the
 # cushion tops meet the rail. We fit a straight line to each of those 4 edges and warp
 # their corners to the felt rectangle, which is CUSHION_WIDTH bigger than the playing area
-# on every side. (Cushion tops are about ball-center height, so balls land in the right
-# spot even from a low angle.)
+# on every side. (Cushion tops are a little above ball-center height: ball_plane makes up
+# the difference.)
 
 @dataclass
 class FeltFit:
@@ -254,10 +261,76 @@ def find_felt(img: np.ndarray) -> FeltFit:
     )
 
 
-def felt_homography(fit: FeltFit) -> np.ndarray:
+def outline_table_corners() -> np.ndarray:
+    """Where the felt outline's corners are in table units: CUSHION_WIDTH outside the
+    playing area. (Pockets cut them away: they're where the outline's edges would meet.)"""
     c = CUSHION_WIDTH
-    dst = np.float32([[-c, -c], [TABLE_W + c, -c], [TABLE_W + c, TABLE_H + c], [-c, TABLE_H + c]])
-    return cv2.getPerspectiveTransform(fit.corners, dst)
+    return np.float32([[-c, -c], [TABLE_W + c, -c], [TABLE_W + c, TABLE_H + c], [-c, TABLE_H + c]])
+
+
+def corners_homography(corners) -> np.ndarray:
+    """Photo -> table homography (outline height) from the outline's 4 corners in photo px,
+    top-left, top-right, bottom-right, bottom-left. The player's edge fixes come in here."""
+    return cv2.getPerspectiveTransform(np.float32(corners), outline_table_corners())
+
+
+def outline_corners(H: np.ndarray) -> np.ndarray:
+    """The inverse: the outline's 4 corners in photo px."""
+    return cv2.perspectiveTransform(outline_table_corners()[None], np.linalg.inv(H))[0]
+
+
+def felt_homography(fit: FeltFit) -> np.ndarray:
+    return corners_homography(fit.corners)
+
+
+# ------------------------------------------------------------- 2b. parallax
+# The outline is found at cushion-top height (OUTLINE_HEIGHT_MM), so H maps points at that
+# height. A ball's center is lower (BALL_CENTER_MM). Seen at an angle, a lower point lands
+# farther from the camera than a point at outline height on the same line of sight, so
+# mapping ball centers with H puts them a little too close to the camera, the far ones most.
+# Fix: find where the camera is (from H, the photo's size, and that a table is a rectangle),
+# then push each mapped center away from the point under the camera by the ratio of heights.
+
+def camera_position(H: np.ndarray, size: tuple[int, int]) -> tuple[float, float, float, float] | None:
+    """(focal length px, camera x, camera y, height above the outline's plane), the last
+    three in table units, from the outline homography H of a photo `size` = (w, h) px.
+    Assumes square pixels and the lens centered on the photo, as phones are. The focal
+    length comes from H itself (the table's corners are right angles); if that's
+    unclear (a photo straight down), FOCAL_GUESS. None if H makes no sense."""
+    w, h = size
+    G = np.linalg.inv(H)                               # table -> photo
+    M = np.array([[1, 0, -w / 2], [0, 1, -h / 2], [0, 0, 1.0]]) @ G
+    (a1, b1, c1), (a2, b2, c2) = M[:, 0], M[:, 1]
+    # For K = diag(f, f, 1): K^-1 M's first two columns are perpendicular and as long as
+    # each other. Both are linear in 1/f^2: solve them together.
+    A = np.array([[a1 * a2 + b1 * b2, c1 * c2],
+                  [a1 * a1 + b1 * b1 - a2 * a2 - b2 * b2, c1 * c1 - c2 * c2]])
+    A /= np.linalg.norm(A, axis=1, keepdims=True) + 1e-300
+    f = FOCAL_GUESS * max(w, h)
+    if A[:, 0] @ A[:, 0] > 1e-6:
+        inv_f2 = -(A[:, 0] @ A[:, 1]) / (A[:, 0] @ A[:, 0])
+        if inv_f2 > 0 and 0.2 < 1 / math.sqrt(inv_f2) / max(w, h) < 3:
+            f = 1 / math.sqrt(inv_f2)
+    h1, h2, h3 = (np.diag([1 / f, 1 / f, 1.0]) @ M).T
+    lam = 2 / (np.linalg.norm(h1) + np.linalg.norm(h2))
+    R = np.stack([lam * h1, lam * h2, np.cross(lam * h1, lam * h2)], axis=1)
+    U, _, Vt = np.linalg.svd(R)
+    R, t = U @ Vt, lam * h3
+    cam = -R.T @ t
+    height = abs(float(cam[2]))
+    if not np.isfinite(cam).all() or height < 50:      # under 13 cm above the rail: nonsense
+        return None
+    return float(f), float(cam[0]), float(cam[1]), height
+
+
+def ball_plane(H: np.ndarray, size: tuple[int, int]) -> np.ndarray:
+    """Photo -> table homography for points at ball-center height (see above)."""
+    cam = camera_position(H, size)
+    if cam is None:
+        return H
+    _, cx, cy, height = cam
+    s = 1 + (OUTLINE_HEIGHT_MM - BALL_CENTER_MM) / MM_PER_UNIT / height
+    return np.array([[s, 0, (1 - s) * cx], [0, s, (1 - s) * cy], [0, 0, 1.0]]) @ H
 
 
 # ------------------------------------------------------------------ 3. balls
@@ -265,8 +338,8 @@ def felt_homography(fit: FeltFit) -> np.ndarray:
 # but a ball sticks up out of it: from a low angle the warp smears each ball into a streak
 # several balls long, which gave two detections per ball and colors mixed with the felt.
 # In the photo a ball is still a round disc. We find the discs there and map only each
-# center through the homography (the felt fit maps cushion-top height, about ball-center
-# height, so centers land in the right spot).
+# center, through ball_plane: the felt fit maps cushion-top height, a little above the
+# balls' centers.
 
 def _ball_radius_px(to_photo: np.ndarray, x: float, y: float) -> float:
     """A ball's radius in photo px at table point (x, y). A sphere looks the same size in
@@ -320,8 +393,9 @@ def find_balls(img: np.ndarray, H: np.ndarray) -> tuple[np.ndarray, list[tuple]]
 
     found = []
     yy, xx = np.mgrid[0:small.shape[0], 0:small.shape[1]]
+    to_ball = ball_plane(H, (img.shape[1], img.shape[0]))
     for cx, cy, r in circles[0]:
-        tx, ty = cv2.perspectiveTransform(np.float32([[[cx / s, cy / s]]]), H)[0, 0]
+        tx, ty = cv2.perspectiveTransform(np.float32([[[cx / s, cy / s]]]), to_ball)[0, 0]
         # A ball's center is at least a radius from the cushion (some slack for the fit);
         # circles past that are pocket holes and cushion faces.
         edge = 0.5 * BALL_RADIUS
@@ -660,10 +734,11 @@ def yolo_balls(img: np.ndarray, H: np.ndarray) -> list[tuple] | None:
         return None
     found = []
     edge = 0.5 * BALL_RADIUS                          # same limits as find_balls
+    to_ball = ball_plane(H, (img.shape[1], img.shape[0]))
     for n, boxes in enumerate(passes):
         same = YOLO_SAME_BALL if n == 0 else YOLO_SAME_BALL_PASSES
         for x, y, r, _ in sorted(boxes, key=lambda b: -b[3]):
-            tx, ty = cv2.perspectiveTransform(np.float32([[[x, y]]]), H)[0, 0]
+            tx, ty = cv2.perspectiveTransform(np.float32([[[x, y]]]), to_ball)[0, 0]
             if not (edge < tx < TABLE_W - edge and edge < ty < TABLE_H - edge):
                 continue
             if any(math.hypot(x - f[2], y - f[3]) < same * max(r, f[4]) for f in found):

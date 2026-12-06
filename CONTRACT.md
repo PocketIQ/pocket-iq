@@ -15,6 +15,7 @@ gutter, `/plan`), and "saved" means saved on the phone (`frontend/src/gameStore.
 | `POST /games/{id}/analyze` | `analyzeGamePhoto` (`start_photo` ... `finish_photo`) |
 | `PUT /games/{id}/layout`, `/turn`, `/pocketed` | `layout`, `turn`, `pocketed` in `local.py` |
 | `POST /plan` | `plan` in `local.py` |
+| (no endpoint) | `edges` in `local.py`: the player moved the table's edges on the photo |
 
 The app doesn't use the rest (coach, voice, player stats, `/simulate`,
 `/plan/ball-in-hand`, plain `/analyze`): those only exist in the FastAPI server.
@@ -147,6 +148,11 @@ for a retake). Returns the `/analyze` response plus:
   "shot": {"player": "Ana", "pocketed": [2], "scratch": false, "result": "continues", "...": "..."},
   "game": { "...": "Game" } }
 ```
+In the app, a fresh photo's preview also has `geometry`: `{"size": [w, h], "corners":
+[[x, y] x4]}`, the felt outline's corners in photo px (top-left, top-right, bottom-right,
+bottom-left; table units (-20, -20) ... (1020, 520), where the cushion's cloth meets the rail).
+`edges` `{balls, size, before, after}` (corners as above) returns `balls` with each one kept
+at its spot in the photo and its table `x`, `y` recomputed for the new corners.
 - `balls`: only balls still in play, each with its remembered `id` and `type`
 - `shot`: the shot this photo revealed (a `history` event), already applied to `game`.
   null for the first photo, or when nothing moved

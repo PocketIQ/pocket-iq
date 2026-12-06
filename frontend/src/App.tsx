@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
-import { analyzeGamePhoto, correctLayout, correctPocketed, createGame, getGame, planShot, setTurn } from './api'
+import { analyzeGamePhoto, correctLayout, correctPocketed, createGame, getGame, moveEdges, planShot, setTurn } from './api'
 import type { PlanResponse } from './api'
 import { BallPicker } from './BallPicker'
 import { Banner } from './Banner'
+import { EdgeEditor } from './EdgeEditor'
 import { EditToolbar } from './EditToolbar'
+import type { Corners, PhotoGeometry } from './geometry'
 import { startEngine, useEngine } from './engine/engine'
 import { Gutter } from './Gutter'
 import { gutterView, withGutter } from './gutterBalls'
@@ -21,7 +23,9 @@ import type { Ball, Game, GameAnalyzeResponse, GutterEntry, IntendedShot, Layout
 
 type Status = { kind: 'idle' } | { kind: 'loading'; what: string } | { kind: 'error'; message: string }
 
-type History = { past: Ball[][]; future: Ball[][] }
+/** One undo step: the layout, and where the table's edges were for it (null: no photo to move them on). */
+type Snapshot = { balls: Ball[]; edges: Corners | null }
+type History = { past: Snapshot[]; future: Snapshot[] }
 
 const EMPTY_HISTORY: History = { past: [], future: [] }
 
@@ -262,6 +266,10 @@ export default function App() {
   // Gutter and turn fixes made while checking a retake: sent once confirming applies it
   const [held, setHeld] = useState<{ gutter: GutterEntry[] | null; turn: 0 | 1 | null }>(NOTHING_HELD)
   const [placing, setPlacing] = useState<number | null>(null) // ball taken out of the gutter, to put on the table
+  // The photo just read, to line its table edges up again; only kept until the next photo or a reload
+  const [photo, setPhoto] = useState<{ url: string; geometry: PhotoGeometry } | null>(null)
+  const [edges, setEdges] = useState<Corners | null>(null) // where the edges are now (moved or as found)
+  const [editingEdges, setEditingEdges] = useState(false)
 
   const engine = useEngine()
   const busy = status.kind === 'loading'
@@ -338,6 +346,13 @@ export default function App() {
     setSelected(0)
   }
 
+  function showPhoto(next: { url: string; geometry: PhotoGeometry } | null) {
+    if (photo) URL.revokeObjectURL(photo.url)
+    setPhoto(next)
+    setEdges(next?.geometry.corners ?? null)
+    setEditingEdges(false)
+  }
+
   async function start(names: [string, string], teams: Rosters) {
     const g = await run('Starting…', async () => createGame(names))
     if (!g) return
@@ -350,6 +365,7 @@ export default function App() {
     setGame(g)
     setRosters(teams)
     loadView(null)
+    showPhoto(null)
   }
 
   function loadTestTable(teams: boolean) {
@@ -358,6 +374,7 @@ export default function App() {
     setRosters(teams ? MOCK_ROSTERS : null)
     setStatus({ kind: 'idle' })
     loadView({ ...structuredClone(MOCK_TABLE), missing: [], rejected: [], shot: null, game: g })
+    showPhoto(null)
   }
 
   // The gutter is the game's record of what's pocketed: fixing it also takes a ball off
@@ -428,13 +445,27 @@ export default function App() {
         ? { target: shot.targetId, pocket: shot.pocket, kind: shot.kind, cut_angle: shot.cutAngle }
         : null,
     }
-    const res = await run(READING, async () =>
-      analyzeGamePhoto(game.id, await photoPixels(file), { intended: next.intended, retake: next.mode === 'replace' }),
-    )
+    let preview = null as Blob | null
+    const res = await run(READING, async () => {
+      const read = await photoPixels(file)
+      preview = read.preview
+      return analyzeGamePhoto(game.id, read.pixels, { intended: next.intended, retake: next.mode === 'replace' })
+    })
     if (!res) return
     setGame(res.game) // what the game would be with this photo; the saved one hasn't changed
     loadView(res)
     setPending(next)
+    showPhoto(preview && res.geometry ? { url: URL.createObjectURL(preview), geometry: res.geometry } : null)
+  }
+
+  // The player lined the table's edges up again: every ball keeps its spot in the photo,
+  // so its spot on the table moves. An edit like any other: undo puts the edges back too.
+  async function applyEdges(next: Corners) {
+    if (!view || !photo || !edges) return
+    const balls = await run('Moving the edges…', () => moveEdges(view.balls, photo.geometry, edges, next))
+    if (!balls) return
+    setEditingEdges(false)
+    commit(balls, next)
   }
 
   // The photos got the turn wrong: the player switches it by hand.
@@ -471,24 +502,27 @@ export default function App() {
     setConfirmed(false)
   }
 
-  function commit(balls: Ball[]) {
+  function commit(balls: Ball[], nextEdges: Corners | null = edges) {
     if (!view || balls === view.balls) return
-    setHistory({ past: [...history.past, view.balls], future: [] })
+    setHistory({ past: [...history.past, { balls: view.balls, edges }], future: [] })
     showBalls(balls)
+    setEdges(nextEdges)
   }
 
   function undo() {
     const prev = history.past.at(-1)
     if (!view || !prev) return
-    setHistory({ past: history.past.slice(0, -1), future: [view.balls, ...history.future] })
-    showBalls(prev)
+    setHistory({ past: history.past.slice(0, -1), future: [{ balls: view.balls, edges }, ...history.future] })
+    showBalls(prev.balls)
+    setEdges(prev.edges)
   }
 
   function redo() {
     const [next, ...rest] = history.future
     if (!view || !next) return
-    setHistory({ past: [...history.past, view.balls], future: rest })
-    showBalls(next)
+    setHistory({ past: [...history.past, { balls: view.balls, edges }], future: rest })
+    showBalls(next.balls)
+    setEdges(next.edges)
   }
 
   function editLayout() {
@@ -547,6 +581,7 @@ export default function App() {
     setGame(null)
     setRosters(null)
     loadView(null)
+    showPhoto(null)
   }
 
   const guide = !selectedShot
@@ -701,6 +736,7 @@ export default function App() {
                     canRedo={history.future.length > 0}
                     onUndo={undo}
                     onRedo={redo}
+                    onEdges={photo && edges ? () => setEditingEdges(true) : undefined}
                   />
                 )}
 
@@ -765,6 +801,7 @@ export default function App() {
                         canRedo={history.future.length > 0}
                         onUndo={undo}
                         onRedo={redo}
+                        onEdges={photo && edges ? () => setEditingEdges(true) : undefined}
                         onConfirm={confirmLayout}
                       />
                     )}
@@ -846,6 +883,17 @@ export default function App() {
           </>
         )}
       </div>
+
+      {editingEdges && photo && edges && (
+        <EdgeEditor
+          key={photo.url}
+          url={photo.url}
+          geometry={photo.geometry}
+          corners={edges}
+          onApply={applyEdges}
+          onCancel={() => setEditingEdges(false)}
+        />
+      )}
 
       {view && picking != null && view.balls[picking] && (
         <BallPicker

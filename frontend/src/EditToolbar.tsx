@@ -58,6 +58,7 @@ export function EditToolbar({
   onRedo,
   vertical = false,
   onConfirm,
+  onEdges,
 }: {
   tool: Tool
   onToolChange: (tool: Tool) => void
@@ -69,6 +70,8 @@ export function EditToolbar({
   vertical?: boolean
   /** Shows a checkmark confirm button at the end of the toolbar. */
   onConfirm?: () => void
+  /** Shows a button to line up the table's edges on the photo. */
+  onEdges?: () => void
 }) {
   return (
     <div className={`flex items-center gap-1 rounded-xl bg-stone-200 p-1 dark:bg-stone-800 ${vertical ? 'w-20 flex-col' : ''}`}>
@@ -112,6 +115,20 @@ export function EditToolbar({
           <path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13" />
         </HistoryButton>
       </div>
+      {onEdges && (
+        <button
+          type="button"
+          onClick={onEdges}
+          className={`flex min-h-11 flex-col items-center justify-center gap-0.5 rounded-lg px-2 py-1 font-semibold leading-none text-stone-600 active:bg-stone-300 dark:text-stone-400 dark:active:bg-stone-700 ${
+            vertical ? 'w-full border-t border-stone-300 pt-1 text-[10px] dark:border-stone-700' : 'border-l border-stone-300 text-[11px] dark:border-stone-700'
+          }`}
+        >
+          <svg viewBox="0 0 24 24" className="size-6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+            <path d="M2 6h20M2 18h20M5 3v18M19 3v18" />
+          </svg>
+          <span className="whitespace-nowrap">Edges</span>
+        </button>
+      )}
       {onConfirm && (
         <button
           type="button"

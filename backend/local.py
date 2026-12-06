@@ -84,7 +84,26 @@ def _plan(balls: list[dict], group: str | None, target_id: int, pocket: str, kin
             "spin_name": physics.spin_word(p.spin), "reason": None}
 
 
-_CALLS = {"layout": _layout, "turn": _turn, "pocketed": _pocketed, "plan": _plan}
+def _edges(balls: list[dict], size: list[int], before: list, after: list) -> list[dict]:
+    """The player moved the table's edges on the photo (the felt outline's corners, photo
+    px, from `before` to `after`). Each ball keeps its spot in the photo: map it back
+    into the photo with the old edges, then onto the table with the new ones."""
+    import cv2
+    import numpy as np
+    import vision
+    if not balls:
+        return []
+    old = vision.ball_plane(vision.corners_homography(before), tuple(size))
+    new = vision.ball_plane(vision.corners_homography(after), tuple(size))
+    pts = np.float32([[[b["x"], b["y"]] for b in balls]])
+    moved = cv2.perspectiveTransform(pts, new @ np.linalg.inv(old))[0]
+    r = vision.BALL_RADIUS
+    return [{**b, "x": round(float(np.clip(x, r, vision.TABLE_W - r)), 1),
+             "y": round(float(np.clip(y, r, vision.TABLE_H - r)), 1)}
+            for b, (x, y) in zip(balls, moved)]
+
+
+_CALLS = {"layout": _layout, "turn": _turn, "pocketed": _pocketed, "plan": _plan, "edges": _edges}
 
 
 # ------------------------------------------------------------------ photos
@@ -163,7 +182,11 @@ def finish_photo(outputs, shape, args: str) -> str:
         trial = copy.deepcopy(_load(a["record"]))
         apply = game.replace_photo if a["retake"] else game.process_photo
         result = apply(trial, balls, intended=a["intended"])
-        return json.dumps({"result": {**_view(result, trial), "pending": True}})
+        # Where the table's edges were found, so the player can check and move them
+        img = _photo["img"]
+        geometry = {"size": [img.shape[1], img.shape[0]],
+                    "corners": np.round(vision.outline_corners(H).astype(float), 1).tolist()}
+        return json.dumps({"result": {**_view(result, trial), "pending": True, "geometry": geometry}})
     except (game.GameError, vision.VisionError) as e:
         return json.dumps({"error": str(e)})
     finally:

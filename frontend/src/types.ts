@@ -1,4 +1,6 @@
 // Mirrors CONTRACT.md. If you change one, change the other.
+import type { PhotoGeometry } from './geometry'
+
 export type BallType = 'cue' | 'eight' | 'solid' | 'stripe'
 
 export interface Ball {
@@ -64,6 +66,8 @@ export interface GameAnalyzeResponse extends AnalyzeResponse {
   game: Game
   // Not saved yet: `game` is what it would be with this photo. Confirming the layout saves it
   pending?: boolean
+  // Fresh photos only: where the table's edges were found in it (see geometry.ts)
+  geometry?: PhotoGeometry
 }
 
 /** One ball in a corrected layout: its identity is trusted as given. */
